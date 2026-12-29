@@ -58,3 +58,7 @@ Requires JDK 17 and Android SDK (`compileSdk = 36`, `minSdk = 26`).
 # Install on a connected device or Android 16 emulator
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+## License
+
+Licensed under the [MIT License](LICENSE).
