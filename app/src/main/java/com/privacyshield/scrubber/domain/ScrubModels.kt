@@ -17,6 +17,7 @@ enum class PrivacyRiskLevel(val label: String) {
 }
 
 enum class DiffFieldStatus {
+    DETECTED,
     WIPED,
     PRESERVED,
     RETAINED,
@@ -38,6 +39,7 @@ data class ScrubOptions(
 )
 
 enum class ScrubMethod(val label: String) {
+    NOT_WIPED("Inspect Only"),
     LOSSLESS_EXIF("Lossless EXIF Strip"),
     CLEAN_REENCODE("Clean JPEG Re-encode"),
 }
@@ -45,8 +47,8 @@ enum class ScrubMethod(val label: String) {
 data class ScrubbedPhotoResult(
     val id: String,
     val sourceUri: Uri,
-    val cleanFileUri: Uri,
-    val cleanFilePath: String,
+    val cleanFileUri: Uri?,
+    val cleanFilePath: String?,
     val displayName: String,
     val mimeType: String,
     val beforeSizeBytes: Long,
@@ -54,36 +56,55 @@ data class ScrubbedPhotoResult(
     val scrubMethod: ScrubMethod,
     val diffs: List<MetadataFieldDiff>,
     val verifiedRemainingSensitiveTags: Int,
+    val isWiped: Boolean = false,
 ) {
+    val previewUri: Uri
+        get() = cleanFileUri ?: sourceUri
+
     val wipedCount: Int
         get() = diffs.count { it.status == DiffFieldStatus.WIPED }
 
+    val pendingWipeCount: Int
+        get() = diffs.count { it.status == DiffFieldStatus.DETECTED }
+
+    val sensitiveTagCount: Int
+        get() = if (isWiped) wipedCount else pendingWipeCount
+
     val hadGpsLocation: Boolean
         get() = diffs.any {
-            it.category == MetadataCategory.LOCATION && it.status == DiffFieldStatus.WIPED
+            it.category == MetadataCategory.LOCATION &&
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED)
         }
 
     val hadDeviceInfo: Boolean
         get() = diffs.any {
-            it.category == MetadataCategory.DEVICE && it.status == DiffFieldStatus.WIPED
+            it.category == MetadataCategory.DEVICE &&
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED)
         }
 
     val hadTimestamps: Boolean
         get() = diffs.any {
-            it.category == MetadataCategory.TIMESTAMP && it.status == DiffFieldStatus.WIPED
+            it.category == MetadataCategory.TIMESTAMP &&
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED)
         }
 
     val highestDetectedRisk: PrivacyRiskLevel
         get() = when {
-            diffs.any { it.status == DiffFieldStatus.WIPED && it.riskLevel == PrivacyRiskLevel.HIGH } ->
-                PrivacyRiskLevel.HIGH
-            diffs.any { it.status == DiffFieldStatus.WIPED && it.riskLevel == PrivacyRiskLevel.MEDIUM } ->
-                PrivacyRiskLevel.MEDIUM
-            diffs.any { it.status == DiffFieldStatus.WIPED && it.riskLevel == PrivacyRiskLevel.LOW } ->
-                PrivacyRiskLevel.LOW
+            diffs.any {
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED) &&
+                    it.riskLevel == PrivacyRiskLevel.HIGH
+            } -> PrivacyRiskLevel.HIGH
+            diffs.any {
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED) &&
+                    it.riskLevel == PrivacyRiskLevel.MEDIUM
+            } -> PrivacyRiskLevel.MEDIUM
+            diffs.any {
+                (it.status == DiffFieldStatus.WIPED || it.status == DiffFieldStatus.DETECTED) &&
+                    it.riskLevel == PrivacyRiskLevel.LOW
+            } -> PrivacyRiskLevel.LOW
             else -> PrivacyRiskLevel.CLEAN
         }
 
     val isVerifiedClean: Boolean
-        get() = verifiedRemainingSensitiveTags == 0
+        get() = isWiped && verifiedRemainingSensitiveTags == 0
 }

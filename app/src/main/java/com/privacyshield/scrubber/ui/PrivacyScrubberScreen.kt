@@ -128,6 +128,8 @@ fun PrivacyScrubberScreen(
                     results = uiState.results,
                     activeResult = uiState.activeResult!!,
                     onPickMore = { viewModel.togglePickerVisibility(true) },
+                    onWipeActive = { viewModel.wipeActivePhoto() },
+                    onWipeAll = { viewModel.wipeAllPendingPhotos() },
                     onShareActive = {
                         PrivacyShareHelper.shareSingle(context, uiState.activeResult!!)
                     },
@@ -160,7 +162,10 @@ fun PrivacyScrubberScreen(
             }
 
             if (uiState.isScrubbing) {
-                ScrubbingOverlay(count = uiState.scrubbingCount)
+                ScrubbingOverlay(
+                    count = uiState.scrubbingCount,
+                    operationLabel = uiState.operationLabel,
+                )
             }
         }
     }
@@ -199,7 +204,7 @@ private fun PickerStageContent(
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "Pick photos to instantly strip GPS coordinates, timestamps, and camera/device EXIF before sharing.",
+                    text = "Pick photos to inspect GPS coordinates, timestamps, and camera/device EXIF. Metadata is only cleared when you choose Wipe Data.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -221,14 +226,23 @@ private fun PickerStageContent(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        val summaryLine = if (uiState.unwipedPhotoCount > 0) {
+                            "${uiState.results.size} photo${if (uiState.results.size == 1) "" else "s"} ready to inspect (${uiState.totalPendingWipeFields} tags found)"
+                        } else {
+                            "${uiState.results.size} photo${if (uiState.results.size == 1) "" else "s"} wiped (${uiState.totalWipedFields} tags cleared)"
+                        }
                         Text(
-                            text = "${uiState.results.size} photo${if (uiState.results.size == 1) "" else "s"} scrubbed (${uiState.totalWipedFields} tags wiped)",
+                            text = summaryLine,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
                         Text(
-                            text = "Tap to inspect Before & After Diff and Share",
+                            text = if (uiState.unwipedPhotoCount > 0) {
+                                "Tap to inspect metadata and choose Wipe Data"
+                            } else {
+                                "Tap to inspect Before & After Diff and Share"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                         )
@@ -243,6 +257,7 @@ private fun PickerStageContent(
         }
 
         ZeroPermissionPhotoPickerPanel(
+            selectedUris = uiState.results.map { it.sourceUri }.toSet(),
             onUrisGranted = onUrisGranted,
             onUrisRevoked = onUrisRevoked,
             onSelectionComplete = onSelectionComplete,
@@ -325,18 +340,18 @@ private fun BatchPhotoStrip(
             ) {
                 Box {
                     AsyncImage(
-                        model = item.cleanFileUri,
+                        model = item.previewUri,
                         contentDescription = item.displayName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
                     Surface(
-                        color = ShieldEmerald,
+                        color = if (item.isWiped) ShieldEmerald else MaterialTheme.colorScheme.tertiary,
                         shape = RoundedCornerShape(topStart = 8.dp),
                         modifier = Modifier.align(Alignment.BottomEnd),
                     ) {
                         Text(
-                            text = "-${item.wipedCount}",
+                            text = if (item.isWiped) "-${item.wipedCount}" else "${item.pendingWipeCount}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary,
@@ -362,7 +377,7 @@ private fun CleanPhotoPreviewCard(result: ScrubbedPhotoResult) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             AsyncImage(
-                model = result.cleanFileUri,
+                model = result.previewUri,
                 contentDescription = result.displayName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -380,7 +395,11 @@ private fun CleanPhotoPreviewCard(result: ScrubbedPhotoResult) {
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Clean ephemeral copy stored in app cache only. Original photo is untouched.",
+                    text = if (result.isWiped) {
+                        "Clean ephemeral copy stored in app cache only. Original photo is untouched."
+                    } else {
+                        "Inspection mode — no data has been cleared yet. Tap Wipe Data below to strip metadata."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -468,9 +487,14 @@ private fun ShareBottomBar(
     results: List<ScrubbedPhotoResult>,
     activeResult: ScrubbedPhotoResult,
     onPickMore: () -> Unit,
+    onWipeActive: () -> Unit,
+    onWipeAll: () -> Unit,
     onShareActive: () -> Unit,
     onShareAll: () -> Unit,
 ) {
+    val pendingCount = results.count { !it.isWiped }
+    val wipedCount = results.count { it.isWiped }
+
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 3.dp,
@@ -497,37 +521,87 @@ private fun ShareBottomBar(
                 Text("Pick")
             }
 
-            Button(
-                onClick = if (results.size > 1) onShareAll else onShareActive,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (results.size > 1) {
-                        "Share All (${results.size}) Clean"
-                    } else if (activeResult.isVerifiedClean) {
-                        "Share Clean Photo"
-                    } else {
-                        "Share Photo"
-                    },
-                    fontWeight = FontWeight.SemiBold,
-                )
+            if (!activeResult.isWiped) {
+                Button(
+                    onClick = onWipeActive,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteSweep,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Wipe Data",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                if (pendingCount > 1) {
+                    OutlinedButton(
+                        onClick = onWipeAll,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(
+                            text = "Wipe All ($pendingCount)",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            } else {
+                Button(
+                    onClick = if (wipedCount > 1) onShareAll else onShareActive,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (wipedCount > 1) {
+                            "Share All ($wipedCount) Clean"
+                        } else if (activeResult.isVerifiedClean) {
+                            "Share Clean Photo"
+                        } else {
+                            "Share Photo"
+                        },
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+
+                if (pendingCount > 0) {
+                    OutlinedButton(
+                        onClick = onWipeAll,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(
+                            text = "Wipe ($pendingCount)",
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ScrubbingOverlay(count: Int) {
+private fun ScrubbingOverlay(
+    count: Int,
+    operationLabel: String,
+) {
     Surface(
         color = MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
         modifier = Modifier.fillMaxSize(),
@@ -537,7 +611,7 @@ private fun ScrubbingOverlay(count: Int) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = "Scrubbing EXIF metadata from $count photo${if (count == 1) "" else "s"}…",
+                    text = "$operationLabel EXIF metadata for $count photo${if (count == 1) "" else "s"}…",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Medium,
                 )

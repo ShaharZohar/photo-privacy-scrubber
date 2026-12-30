@@ -27,15 +27,50 @@ class ExifScrubberEngine(private val context: Context) {
             if (!exists()) mkdirs()
         }
 
+    suspend fun inspectPhoto(
+        sourceUri: Uri,
+        options: ScrubOptions = ScrubOptions(),
+        existingId: String? = null,
+    ): ScrubbedPhotoResult = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val originalName = resolveDisplayName(sourceUri) ?: "photo.jpg"
+        val detectedMime = resolver.getType(sourceUri) ?: "image/jpeg"
+        val inspectionId = existingId ?: UUID.randomUUID().toString().take(8)
+        val beforeSizeBytes = resolveFileSize(sourceUri)
+
+        val beforeSnapshot = resolver.openInputStream(sourceUri)?.use { input ->
+            extractSnapshot(ExifInterface(input))
+        } ?: throw IOException("Unable to read selected image.")
+
+        val diffs = ExifMetadataCatalog.computeInspectionDiffs(beforeSnapshot, options)
+        val remainingSensitive = ExifMetadataCatalog.countRemainingSensitiveTags(beforeSnapshot, options)
+
+        ScrubbedPhotoResult(
+            id = inspectionId,
+            sourceUri = sourceUri,
+            cleanFileUri = null,
+            cleanFilePath = null,
+            displayName = originalName,
+            mimeType = detectedMime,
+            beforeSizeBytes = beforeSizeBytes,
+            afterSizeBytes = beforeSizeBytes,
+            scrubMethod = ScrubMethod.NOT_WIPED,
+            diffs = diffs,
+            verifiedRemainingSensitiveTags = remainingSensitive,
+            isWiped = false,
+        )
+    }
+
     suspend fun scrubPhoto(
         sourceUri: Uri,
         options: ScrubOptions = ScrubOptions(),
+        existingId: String? = null,
     ): ScrubbedPhotoResult = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val originalName = resolveDisplayName(sourceUri) ?: "photo.jpg"
         val detectedMime = resolver.getType(sourceUri) ?: "image/jpeg"
         val extension = extensionForMime(detectedMime)
-        val cleanId = UUID.randomUUID().toString().take(8)
+        val cleanId = existingId ?: UUID.randomUUID().toString().take(8)
         val baseName = originalName.substringBeforeLast('.').ifBlank { "photo" }
             .replace(Regex("[^A-Za-z0-9_-]"), "_")
             .take(32)
@@ -112,6 +147,7 @@ class ExifScrubberEngine(private val context: Context) {
             scrubMethod = scrubMethod,
             diffs = diffs,
             verifiedRemainingSensitiveTags = verifiedRemaining,
+            isWiped = true,
         )
     }
 
@@ -215,6 +251,36 @@ class ExifScrubberEngine(private val context: Context) {
             rawTags = rawMap,
             orientation = orientation,
         )
+    }
+
+    private fun resolveFileSize(uri: Uri): Long {
+        val queried = try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getLong(idx) else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (queried != null && queried > 0L) return queried
+
+        return try {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length >= 0L) afd.length else 0L
+            } ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
     }
 
     private fun resolveDisplayName(uri: Uri): String? {

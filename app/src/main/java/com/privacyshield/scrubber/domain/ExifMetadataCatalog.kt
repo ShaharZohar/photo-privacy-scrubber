@@ -124,6 +124,76 @@ object ExifMetadataCatalog {
         return tags.toList()
     }
 
+    fun computeInspectionDiffs(
+        before: MetadataSnapshot,
+        options: ScrubOptions,
+    ): List<MetadataFieldDiff> {
+        val diffs = mutableListOf<MetadataFieldDiff>()
+
+        before.gpsLatLon?.let { (lat, lon) ->
+            val formatted = MetadataFormatters.formatCoordinates(lat, lon)
+            diffs += MetadataFieldDiff(
+                tagKey = SYNTHETIC_GPS_COORDS_KEY,
+                label = "GPS Coordinates",
+                category = MetadataCategory.LOCATION,
+                riskLevel = PrivacyRiskLevel.HIGH,
+                beforeValue = formatted,
+                afterValue = formatted,
+                status = DiffFieldStatus.DETECTED,
+            )
+        }
+
+        before.gpsAltitudeMeters?.let { alt ->
+            val formatted = String.format(java.util.Locale.US, "%.1f m", alt)
+            diffs += MetadataFieldDiff(
+                tagKey = SYNTHETIC_GPS_ALTITUDE_KEY,
+                label = "GPS Altitude",
+                category = MetadataCategory.LOCATION,
+                riskLevel = PrivacyRiskLevel.HIGH,
+                beforeValue = formatted,
+                afterValue = formatted,
+                status = DiffFieldStatus.DETECTED,
+            )
+        }
+
+        for (spec in trackedTags) {
+            val rawBefore = before.rawTags[spec.tag]?.takeIf { it.isNotBlank() } ?: continue
+            val formattedBefore = formatTagValue(spec, rawBefore)
+            val status = if (spec.isCameraSetting && !options.stripCameraSettings) {
+                DiffFieldStatus.PRESERVED
+            } else {
+                DiffFieldStatus.DETECTED
+            }
+            diffs += MetadataFieldDiff(
+                tagKey = spec.tag,
+                label = spec.label,
+                category = spec.category,
+                riskLevel = spec.riskLevel,
+                beforeValue = formattedBefore,
+                afterValue = formattedBefore,
+                status = status,
+            )
+        }
+
+        if (before.orientation != ExifInterface.ORIENTATION_UNDEFINED &&
+            before.orientation != ExifInterface.ORIENTATION_NORMAL
+        ) {
+            val label = orientationLabel(before.orientation)
+            val preserved = options.preserveOrientation
+            diffs += MetadataFieldDiff(
+                tagKey = ORIENTATION_KEY,
+                label = "Photo Orientation",
+                category = MetadataCategory.TECHNICAL,
+                riskLevel = PrivacyRiskLevel.CLEAN,
+                beforeValue = label,
+                afterValue = label,
+                status = if (preserved) DiffFieldStatus.PRESERVED else DiffFieldStatus.DETECTED,
+            )
+        }
+
+        return diffs
+    }
+
     fun computeDiffs(
         before: MetadataSnapshot,
         after: MetadataSnapshot,

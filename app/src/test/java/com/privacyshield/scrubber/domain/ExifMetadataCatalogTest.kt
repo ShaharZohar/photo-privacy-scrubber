@@ -95,4 +95,33 @@ class ExifMetadataCatalogTest {
         assertTrue(ExifInterface.TAG_ORIENTATION !in tags)
         assertTrue(ExifInterface.TAG_F_NUMBER !in tags)
     }
+
+    @Test
+    fun computeInspectionDiffs_doesNotMarkTagsAsWiped() {
+        val before = MetadataSnapshot(
+            gpsLatLon = 32.0853 to 34.7818,
+            rawTags = mapOf(
+                ExifInterface.TAG_MAKE to "Google",
+                ExifInterface.TAG_F_NUMBER to "1.8",
+            ),
+            orientation = ExifInterface.ORIENTATION_ROTATE_90,
+        )
+        val options = ScrubOptions(preserveOrientation = true, stripCameraSettings = false)
+
+        val diffs = ExifMetadataCatalog.computeInspectionDiffs(before, options)
+
+        assertTrue(diffs.none { it.status == DiffFieldStatus.WIPED })
+        val gpsDiff = diffs.first { it.tagKey == ExifMetadataCatalog.SYNTHETIC_GPS_COORDS_KEY }
+        assertEquals(DiffFieldStatus.DETECTED, gpsDiff.status)
+        assertEquals(gpsDiff.beforeValue, gpsDiff.afterValue)
+
+        val makeDiff = diffs.first { it.tagKey == ExifInterface.TAG_MAKE }
+        assertEquals(DiffFieldStatus.DETECTED, makeDiff.status)
+
+        val fNumberDiff = diffs.first { it.tagKey == ExifInterface.TAG_F_NUMBER }
+        assertEquals(DiffFieldStatus.PRESERVED, fNumberDiff.status)
+
+        val orientationDiff = diffs.first { it.tagKey == ExifMetadataCatalog.ORIENTATION_KEY }
+        assertEquals(DiffFieldStatus.PRESERVED, orientationDiff.status)
+    }
 }

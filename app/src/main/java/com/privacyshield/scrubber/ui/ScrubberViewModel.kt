@@ -18,6 +18,7 @@ data class ScrubberUiState(
     val selectedIndex: Int = 0,
     val isScrubbing: Boolean = false,
     val scrubbingCount: Int = 0,
+    val operationLabel: String = "Inspecting",
     val options: ScrubOptions = ScrubOptions(),
     val isPickerVisible: Boolean = true,
     val errorMessage: String? = null,
@@ -28,8 +29,17 @@ data class ScrubberUiState(
     val totalWipedFields: Int
         get() = results.sumOf { it.wipedCount }
 
+    val totalPendingWipeFields: Int
+        get() = results.sumOf { it.pendingWipeCount }
+
+    val wipedPhotoCount: Int
+        get() = results.count { it.isWiped }
+
+    val unwipedPhotoCount: Int
+        get() = results.count { !it.isWiped }
+
     val totalGpsClearedCount: Int
-        get() = results.count { it.hadGpsLocation }
+        get() = results.count { it.isWiped && it.hadGpsLocation }
 }
 
 class ScrubberViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,7 +52,7 @@ class ScrubberViewModel(application: Application) : AndroidViewModel(application
     fun onPhotosSelected(uris: List<Uri>, collapsePicker: Boolean = false) {
         if (uris.isEmpty()) return
 
-        // Avoid duplicating already-scrubbed source URIs in the same session
+        // Avoid duplicating already-loaded source URIs in the same session
         val existingUris = _uiState.value.results.map { it.sourceUri }.toSet()
         val newUris = uris.filterNot { it in existingUris }
         if (newUris.isEmpty()) {
@@ -57,30 +67,121 @@ class ScrubberViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 isScrubbing = true,
                 scrubbingCount = newUris.size,
+                operationLabel = "Inspecting",
                 errorMessage = null,
                 isPickerVisible = if (collapsePicker) false else it.isPickerVisible,
             )
         }
 
         viewModelScope.launch {
-            val newlyScrubbed = mutableListOf<ScrubbedPhotoResult>()
+            val newlyInspected = mutableListOf<ScrubbedPhotoResult>()
             var lastError: String? = null
 
             for (uri in newUris) {
                 runCatching {
-                    engine.scrubPhoto(uri, currentOptions)
+                    engine.inspectPhoto(uri, currentOptions)
                 }.onSuccess { result ->
-                    newlyScrubbed += result
+                    newlyInspected += result
                 }.onFailure { throwable ->
-                    lastError = throwable.message ?: "Failed to scrub photo."
+                    lastError = throwable.message ?: "Failed to inspect photo."
                 }
             }
 
             _uiState.update { state ->
-                val merged = state.results + newlyScrubbed
+                val merged = state.results + newlyInspected
                 state.copy(
                     results = merged,
-                    selectedIndex = if (newlyScrubbed.isNotEmpty()) merged.lastIndex else state.selectedIndex,
+                    selectedIndex = if (newlyInspected.isNotEmpty()) merged.lastIndex else state.selectedIndex,
+                    isScrubbing = false,
+                    scrubbingCount = 0,
+                    errorMessage = lastError,
+                )
+            }
+        }
+    }
+
+    fun wipeActivePhoto() {
+        val state = _uiState.value
+        val active = state.activeResult ?: return
+        if (active.isWiped) return
+
+        val currentOptions = state.options
+        _uiState.update {
+            it.copy(
+                isScrubbing = true,
+                scrubbingCount = 1,
+                operationLabel = "Wiping",
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            var lastError: String? = null
+            val wipedResult = runCatching {
+                engine.scrubPhoto(
+                    sourceUri = active.sourceUri,
+                    options = currentOptions,
+                    existingId = active.id,
+                )
+            }.onFailure { throwable ->
+                lastError = throwable.message ?: "Failed to wipe photo metadata."
+            }.getOrNull()
+
+            _uiState.update { current ->
+                val updatedList = if (wipedResult != null) {
+                    current.results.map { item ->
+                        if (item.id == active.id) wipedResult else item
+                    }
+                } else {
+                    current.results
+                }
+                current.copy(
+                    results = updatedList,
+                    isScrubbing = false,
+                    scrubbingCount = 0,
+                    errorMessage = lastError,
+                )
+            }
+        }
+    }
+
+    fun wipeAllPendingPhotos() {
+        val state = _uiState.value
+        val pending = state.results.filter { !it.isWiped }
+        if (pending.isEmpty()) return
+
+        val currentOptions = state.options
+        _uiState.update {
+            it.copy(
+                isScrubbing = true,
+                scrubbingCount = pending.size,
+                operationLabel = "Wiping",
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            val wipedById = mutableMapOf<String, ScrubbedPhotoResult>()
+            var lastError: String? = null
+
+            for (item in pending) {
+                runCatching {
+                    engine.scrubPhoto(
+                        sourceUri = item.sourceUri,
+                        options = currentOptions,
+                        existingId = item.id,
+                    )
+                }.onSuccess { result ->
+                    wipedById[item.id] = result
+                }.onFailure { throwable ->
+                    lastError = throwable.message ?: "Failed to wipe photo metadata."
+                }
+            }
+
+            _uiState.update { current ->
+                val updated = current.results.map { item -> wipedById[item.id] ?: item }
+                current.copy(
+                    results = updated,
                     isScrubbing = false,
                     scrubbingCount = 0,
                     errorMessage = lastError,
@@ -123,36 +224,43 @@ class ScrubberViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateOptions(newOptions: ScrubOptions) {
-        val currentUris = _uiState.value.results.map { it.sourceUri }
+        val currentResults = _uiState.value.results
         _uiState.update { it.copy(options = newOptions) }
 
-        if (currentUris.isEmpty()) return
+        if (currentResults.isEmpty()) return
 
+        val hasWiped = currentResults.any { it.isWiped }
         _uiState.update {
             it.copy(
                 isScrubbing = true,
-                scrubbingCount = currentUris.size,
+                scrubbingCount = currentResults.size,
+                operationLabel = if (hasWiped) "Updating" else "Inspecting",
                 errorMessage = null,
             )
         }
 
         viewModelScope.launch {
-            val rescubbed = mutableListOf<ScrubbedPhotoResult>()
+            val refreshed = mutableListOf<ScrubbedPhotoResult>()
             var lastError: String? = null
-            for (uri in currentUris) {
+            for (item in currentResults) {
                 runCatching {
-                    engine.scrubPhoto(uri, newOptions)
+                    if (item.isWiped) {
+                        engine.scrubPhoto(item.sourceUri, newOptions, existingId = item.id)
+                    } else {
+                        engine.inspectPhoto(item.sourceUri, newOptions, existingId = item.id)
+                    }
                 }.onSuccess { result ->
-                    rescubbed += result
+                    refreshed += result
                 }.onFailure { throwable ->
-                    lastError = throwable.message ?: "Failed to re-scrub photo."
+                    refreshed += item
+                    lastError = throwable.message ?: "Failed to update photo metadata."
                 }
             }
 
             _uiState.update { state ->
                 state.copy(
-                    results = rescubbed,
-                    selectedIndex = state.selectedIndex.coerceIn(0, (rescubbed.size - 1).coerceAtLeast(0)),
+                    results = refreshed,
+                    selectedIndex = state.selectedIndex.coerceIn(0, (refreshed.size - 1).coerceAtLeast(0)),
                     isScrubbing = false,
                     scrubbingCount = 0,
                     errorMessage = lastError,

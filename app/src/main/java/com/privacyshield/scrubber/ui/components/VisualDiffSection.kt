@@ -74,7 +74,7 @@ fun VisualDiffSection(
             if (result.hadGpsLocation) {
                 SummaryBadge(
                     icon = Icons.Rounded.LocationOff,
-                    text = "GPS Location Wiped",
+                    text = if (result.isWiped) "GPS Location Wiped" else "GPS Location Found",
                     containerColor = RiskHighCoral.copy(alpha = 0.14f),
                     contentColor = RiskHighCoral,
                 )
@@ -82,7 +82,7 @@ fun VisualDiffSection(
             if (result.hadDeviceInfo) {
                 SummaryBadge(
                     icon = Icons.Rounded.PhoneAndroid,
-                    text = "Device Model Cleared",
+                    text = if (result.isWiped) "Device Model Cleared" else "Device Model Found",
                     containerColor = RiskMediumAmber.copy(alpha = 0.14f),
                     contentColor = RiskMediumAmber,
                 )
@@ -90,7 +90,7 @@ fun VisualDiffSection(
             if (result.hadTimestamps) {
                 SummaryBadge(
                     icon = Icons.Rounded.CalendarMonth,
-                    text = "Timestamps Removed",
+                    text = if (result.isWiped) "Timestamps Removed" else "Timestamps Found",
                     containerColor = RiskMediumAmber.copy(alpha = 0.14f),
                     contentColor = RiskMediumAmber,
                 )
@@ -103,7 +103,11 @@ fun VisualDiffSection(
             )
             SummaryBadge(
                 icon = Icons.Rounded.CheckCircle,
-                text = "${MetadataFormatters.formatFileSize(result.beforeSizeBytes)} → ${MetadataFormatters.formatFileSize(result.afterSizeBytes)}",
+                text = if (result.isWiped) {
+                    "${MetadataFormatters.formatFileSize(result.beforeSizeBytes)} → ${MetadataFormatters.formatFileSize(result.afterSizeBytes)}"
+                } else {
+                    MetadataFormatters.formatFileSize(result.beforeSizeBytes)
+                },
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -130,15 +134,22 @@ fun VisualDiffSection(
 @Composable
 private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
     val isClean = result.isVerifiedClean
-    val bannerContainer = if (isClean) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.errorContainer
+    val isPending = !result.isWiped
+    val bannerContainer = when {
+        isClean -> MaterialTheme.colorScheme.primaryContainer
+        isPending && result.pendingWipeCount == 0 -> MaterialTheme.colorScheme.secondaryContainer
+        isPending -> RiskMediumAmber.copy(alpha = 0.18f)
+        else -> MaterialTheme.colorScheme.errorContainer
     }
-    val bannerContent = if (isClean) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
+    val bannerContent = when {
+        isClean -> MaterialTheme.colorScheme.onPrimaryContainer
+        isPending && result.pendingWipeCount == 0 -> MaterialTheme.colorScheme.onSecondaryContainer
+        isPending -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onErrorContainer
+    }
+    val iconTint = when {
+        isPending && result.pendingWipeCount > 0 -> RiskMediumAmber
+        else -> bannerContent
     }
 
     Surface(
@@ -153,20 +164,24 @@ private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
             Icon(
                 imageVector = if (isClean) Icons.Rounded.GppGood else Icons.Rounded.WarningAmber,
                 contentDescription = null,
-                tint = bannerContent,
+                tint = iconTint,
                 modifier = Modifier.size(30.dp),
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (isClean) {
-                        if (result.wipedCount > 0) {
+                    text = when {
+                        isClean -> if (result.wipedCount > 0) {
                             "${result.wipedCount} Hidden Tag${if (result.wipedCount == 1) "" else "s"} Wiped"
                         } else {
                             "Verified Clean — No Leaks Found"
                         }
-                    } else {
-                        "${result.verifiedRemainingSensitiveTags} Tag(s) Could Not Be Removed"
+                        isPending -> if (result.pendingWipeCount > 0) {
+                            "${result.pendingWipeCount} Hidden Tag${if (result.pendingWipeCount == 1) "" else "s"} Detected — Not Wiped Yet"
+                        } else {
+                            "Inspecting — No Sensitive Tags Found"
+                        }
+                        else -> "${result.verifiedRemainingSensitiveTags} Tag(s) Could Not Be Removed"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
@@ -174,10 +189,10 @@ private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = if (isClean) {
-                        "Verified by re-reading the clean output file. Safe to post or share."
-                    } else {
-                        "Inspect the retained metadata entries below before sharing."
+                    text = when {
+                        isClean -> "Verified by re-reading the clean output file. Safe to post or share."
+                        isPending -> "Original metadata has NOT been cleared. Choose \"Wipe Data\" below to strip tags."
+                        else -> "Inspect the retained metadata entries below before sharing."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = bannerContent.copy(alpha = 0.85f),
@@ -338,6 +353,11 @@ private fun DiffRow(diff: MetadataFieldDiff) {
 
             // AFTER status badge
             val (afterLabel, afterBg, afterFg) = when (diff.status) {
+                DiffFieldStatus.DETECTED -> Triple(
+                    "INTACT",
+                    RiskMediumAmber.copy(alpha = 0.16f),
+                    RiskMediumAmber,
+                )
                 DiffFieldStatus.WIPED -> Triple(
                     "WIPED",
                     ShieldEmerald.copy(alpha = 0.16f),
