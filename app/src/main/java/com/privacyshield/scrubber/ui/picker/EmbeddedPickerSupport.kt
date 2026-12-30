@@ -1,10 +1,8 @@
 package com.privacyshield.scrubber.ui.picker
 
-import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Build
 import android.os.ext.SdkExtensions
-import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.photopicker.EmbeddedPhotoPickerClient
@@ -248,7 +246,6 @@ private fun GalleryModeHeader(
     }
 }
 
-@SuppressLint("ClickableViewAccessibility")
 @RequiresExtension(extension = Build.VERSION_CODES.UPSIDE_DOWN_CAKE, version = 15)
 @Composable
 private fun EmbeddedPhotoPickerBody(
@@ -292,19 +289,9 @@ private fun EmbeddedPhotoPickerBody(
             modifier = Modifier.fillMaxSize(),
             factory = { viewContext ->
                 SurfaceView(viewContext).apply {
-                    setZOrderMediaOverlay(true)
-                    // Prevent parent Compose containers from intercepting vertical scroll gestures
-                    setOnTouchListener { view, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                                view.parent?.requestDisallowInterceptTouchEvent(true)
-                            }
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                view.parent?.requestDisallowInterceptTouchEvent(false)
-                            }
-                        }
-                        false
-                    }
+                    // MUST be on top so SurfaceFlinger routes touch & scroll events directly
+                    // to the remote EmbeddedPhotoPicker SurfaceControlViewHost.
+                    setZOrderOnTop(true)
                     holder.addCallback(
                         object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -318,7 +305,7 @@ private fun EmbeddedPhotoPickerBody(
                                         override fun onSessionOpened(session: EmbeddedPhotoPickerSession) {
                                             activeSession = session
                                             setChildSurfacePackage(session.surfacePackage)
-                                            // Expand picker so scrolling and Albums tab work smoothly inside the box
+                                            // Expand picker so vertical scrolling and Photos/Collections tabs work
                                             session.notifyPhotoPickerExpanded(true)
                                         }
 
