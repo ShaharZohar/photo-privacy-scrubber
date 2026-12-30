@@ -128,8 +128,9 @@ fun PrivacyScrubberScreen(
                     results = uiState.results,
                     activeResult = uiState.activeResult!!,
                     onPickMore = { viewModel.togglePickerVisibility(true) },
-                    onWipeActive = { viewModel.wipeActivePhoto() },
-                    onWipeAll = { viewModel.wipeAllPendingPhotos() },
+                    onWipeSelected = { viewModel.wipeSelectedActivePhoto() },
+                    onWipeAllActive = { viewModel.wipeActivePhoto() },
+                    onWipeAllPending = { viewModel.wipeAllPendingPhotos() },
                     onShareActive = {
                         PrivacyShareHelper.shareSingle(context, uiState.activeResult!!)
                     },
@@ -158,6 +159,10 @@ fun PrivacyScrubberScreen(
                     uiState = uiState,
                     onSelectPhoto = { viewModel.selectPhotoAt(it) },
                     onOptionsChanged = { viewModel.updateOptions(it) },
+                    onToggleField = { viewModel.toggleFieldSelection(it) },
+                    onToggleCategory = { viewModel.toggleCategorySelection(it) },
+                    onSelectAllFields = { viewModel.selectAllFieldsToWipe() },
+                    onClearFieldSelection = { viewModel.clearFieldSelection() },
                 )
             }
 
@@ -273,6 +278,10 @@ private fun DiffStageContent(
     uiState: ScrubberUiState,
     onSelectPhoto: (Int) -> Unit,
     onOptionsChanged: (ScrubOptions) -> Unit,
+    onToggleField: (String) -> Unit,
+    onToggleCategory: (com.privacyshield.scrubber.domain.MetadataCategory) -> Unit,
+    onSelectAllFields: () -> Unit,
+    onClearFieldSelection: () -> Unit,
 ) {
     val activeResult = uiState.activeResult ?: return
 
@@ -296,7 +305,13 @@ private fun DiffStageContent(
         }
 
         item {
-            VisualDiffSection(result = activeResult)
+            VisualDiffSection(
+                result = activeResult,
+                onToggleField = onToggleField,
+                onToggleCategory = onToggleCategory,
+                onSelectAllFields = onSelectAllFields,
+                onClearFieldSelection = onClearFieldSelection,
+            )
         }
 
         item {
@@ -487,13 +502,16 @@ private fun ShareBottomBar(
     results: List<ScrubbedPhotoResult>,
     activeResult: ScrubbedPhotoResult,
     onPickMore: () -> Unit,
-    onWipeActive: () -> Unit,
-    onWipeAll: () -> Unit,
+    onWipeSelected: () -> Unit,
+    onWipeAllActive: () -> Unit,
+    onWipeAllPending: () -> Unit,
     onShareActive: () -> Unit,
     onShareAll: () -> Unit,
 ) {
     val pendingCount = results.count { !it.isWiped }
     val wipedCount = results.count { it.isWiped }
+    val selectedFieldCount = activeResult.selectedWipeCount
+    val hasDiffs = activeResult.diffs.isNotEmpty()
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -504,28 +522,46 @@ private fun ShareBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OutlinedButton(
                 onClick = onPickMore,
                 shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AddPhotoAlternate,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp),
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text("Pick")
             }
 
             if (!activeResult.isWiped) {
+                if (hasDiffs) {
+                    OutlinedButton(
+                        onClick = onWipeSelected,
+                        enabled = selectedFieldCount > 0,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Wipe ($selectedFieldCount)",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
                 Button(
-                    onClick = onWipeActive,
+                    onClick = if (pendingCount > 1) onWipeAllPending else onWipeAllActive,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
@@ -536,23 +572,12 @@ private fun ShareBottomBar(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Wipe Data",
+                        text = if (pendingCount > 1) "Wipe All ($pendingCount)" else "Wipe All",
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
-                }
-
-                if (pendingCount > 1) {
-                    OutlinedButton(
-                        onClick = onWipeAll,
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text(
-                            text = "Wipe All ($pendingCount)",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
                 }
             } else {
                 Button(
@@ -578,17 +603,32 @@ private fun ShareBottomBar(
                             "Share Photo"
                         },
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
                     )
                 }
 
-                if (pendingCount > 0) {
+                if (activeResult.keptCount > 0) {
                     OutlinedButton(
-                        onClick = onWipeAll,
+                        onClick = onWipeAllActive,
                         shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = "Wipe All",
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                } else if (pendingCount > 0) {
+                    OutlinedButton(
+                        onClick = onWipeAllPending,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     ) {
                         Text(
                             text = "Wipe ($pendingCount)",
                             fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
                         )
                     }
                 }

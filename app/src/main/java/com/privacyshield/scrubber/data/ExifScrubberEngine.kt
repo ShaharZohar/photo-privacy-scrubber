@@ -38,12 +38,21 @@ class ExifScrubberEngine(private val context: Context) {
         val inspectionId = existingId ?: UUID.randomUUID().toString().take(8)
         val beforeSizeBytes = resolveFileSize(sourceUri)
 
-        val beforeSnapshot = resolver.openInputStream(sourceUri)?.use { input ->
+        // Prefer seekable FileDescriptor (reads HEIC/Samsung Motion Photos reliably); fallback to InputStream
+        val beforeSnapshot = runCatching {
+            resolver.openFileDescriptor(sourceUri, "r")?.use { pfd ->
+                extractSnapshot(ExifInterface(pfd.fileDescriptor))
+            }
+        }.getOrNull() ?: resolver.openInputStream(sourceUri)?.use { input ->
             extractSnapshot(ExifInterface(input))
         } ?: throw IOException("Unable to read selected image.")
 
         val diffs = ExifMetadataCatalog.computeInspectionDiffs(beforeSnapshot, options)
         val remainingSensitive = ExifMetadataCatalog.countRemainingSensitiveTags(beforeSnapshot, options)
+        val defaultSelected = diffs
+            .filter { it.status == com.privacyshield.scrubber.domain.DiffFieldStatus.DETECTED }
+            .map { it.tagKey }
+            .toSet()
 
         ScrubbedPhotoResult(
             id = inspectionId,
@@ -58,6 +67,7 @@ class ExifScrubberEngine(private val context: Context) {
             diffs = diffs,
             verifiedRemainingSensitiveTags = remainingSensitive,
             isWiped = false,
+            selectedKeysToWipe = defaultSelected,
         )
     }
 
@@ -65,6 +75,7 @@ class ExifScrubberEngine(private val context: Context) {
         sourceUri: Uri,
         options: ScrubOptions = ScrubOptions(),
         existingId: String? = null,
+        selectedKeys: Set<String>? = null,
     ): ScrubbedPhotoResult = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val originalName = resolveDisplayName(sourceUri) ?: "photo.jpg"
@@ -95,7 +106,7 @@ class ExifScrubberEngine(private val context: Context) {
         var finalMime = detectedMime
         var scrubMethod = ScrubMethod.LOSSLESS_EXIF
 
-        val losslessSucceeded = tryLosslessExifStrip(workFile, beforeSnapshot, options)
+        val losslessSucceeded = tryLosslessExifStrip(workFile, beforeSnapshot, options, selectedKeys)
         var afterSnapshot = if (losslessSucceeded) {
             extractSnapshot(ExifInterface(workFile))
         } else {
@@ -103,7 +114,7 @@ class ExifScrubberEngine(private val context: Context) {
         }
 
         val remainingAfterLossless = if (losslessSucceeded) {
-            ExifMetadataCatalog.countRemainingSensitiveTags(afterSnapshot, options)
+            ExifMetadataCatalog.countRemainingSensitiveTags(afterSnapshot, options, selectedKeys)
         } else {
             -1
         }
@@ -126,8 +137,8 @@ class ExifScrubberEngine(private val context: Context) {
         }
 
         val afterSizeBytes = finalFile.length()
-        val diffs = ExifMetadataCatalog.computeDiffs(beforeSnapshot, afterSnapshot, options)
-        val verifiedRemaining = ExifMetadataCatalog.countRemainingSensitiveTags(afterSnapshot, options)
+        val diffs = ExifMetadataCatalog.computeDiffs(beforeSnapshot, afterSnapshot, options, selectedKeys)
+        val verifiedRemaining = ExifMetadataCatalog.countRemainingSensitiveTags(afterSnapshot, options, selectedKeys)
 
         val contentUri = FileProvider.getUriForFile(
             context,
@@ -148,6 +159,7 @@ class ExifScrubberEngine(private val context: Context) {
             diffs = diffs,
             verifiedRemainingSensitiveTags = verifiedRemaining,
             isWiped = true,
+            selectedKeysToWipe = emptySet(),
         )
     }
 
@@ -161,13 +173,19 @@ class ExifScrubberEngine(private val context: Context) {
         file: File,
         beforeSnapshot: MetadataSnapshot,
         options: ScrubOptions,
+        selectedKeys: Set<String>? = null,
     ): Boolean {
         return try {
             val exif = ExifInterface(file)
-            for (tag in ExifMetadataCatalog.tagsToStrip(options)) {
+            for (tag in ExifMetadataCatalog.tagsToStrip(options, selectedKeys)) {
                 exif.setAttribute(tag, null)
             }
-            if (options.preserveOrientation &&
+            val keepOrientation = if (selectedKeys != null) {
+                ExifMetadataCatalog.ORIENTATION_KEY !in selectedKeys
+            } else {
+                options.preserveOrientation
+            }
+            if (keepOrientation &&
                 beforeSnapshot.orientation != ExifInterface.ORIENTATION_UNDEFINED
             ) {
                 exif.setAttribute(

@@ -100,10 +100,120 @@ class ScrubberViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun toggleFieldSelection(tagKey: String) {
+        _uiState.update { state ->
+            val active = state.activeResult ?: return@update state
+            if (active.isWiped) return@update state
+            val updatedKeys = if (tagKey in active.selectedKeysToWipe) {
+                active.selectedKeysToWipe - tagKey
+            } else {
+                active.selectedKeysToWipe + tagKey
+            }
+            state.copy(
+                results = state.results.map { item ->
+                    if (item.id == active.id) item.copy(selectedKeysToWipe = updatedKeys) else item
+                },
+            )
+        }
+    }
+
+    fun toggleCategorySelection(category: com.privacyshield.scrubber.domain.MetadataCategory) {
+        _uiState.update { state ->
+            val active = state.activeResult ?: return@update state
+            if (active.isWiped) return@update state
+            val categoryKeys = active.diffs
+                .filter { it.category == category }
+                .map { it.tagKey }
+                .toSet()
+            if (categoryKeys.isEmpty()) return@update state
+            val allSelected = categoryKeys.all { it in active.selectedKeysToWipe }
+            val updatedKeys = if (allSelected) {
+                active.selectedKeysToWipe - categoryKeys
+            } else {
+                active.selectedKeysToWipe + categoryKeys
+            }
+            state.copy(
+                results = state.results.map { item ->
+                    if (item.id == active.id) item.copy(selectedKeysToWipe = updatedKeys) else item
+                },
+            )
+        }
+    }
+
+    fun selectAllFieldsToWipe() {
+        _uiState.update { state ->
+            val active = state.activeResult ?: return@update state
+            if (active.isWiped) return@update state
+            state.copy(
+                results = state.results.map { item ->
+                    if (item.id == active.id) item.copy(selectedKeysToWipe = item.allTagKeys) else item
+                },
+            )
+        }
+    }
+
+    fun clearFieldSelection() {
+        _uiState.update { state ->
+            val active = state.activeResult ?: return@update state
+            if (active.isWiped) return@update state
+            state.copy(
+                results = state.results.map { item ->
+                    if (item.id == active.id) item.copy(selectedKeysToWipe = emptySet()) else item
+                },
+            )
+        }
+    }
+
+    fun wipeSelectedActivePhoto() {
+        val state = _uiState.value
+        val active = state.activeResult ?: return
+        if (active.isWiped || active.selectedKeysToWipe.isEmpty()) return
+
+        val currentOptions = state.options
+        val keysToWipe = active.selectedKeysToWipe
+        _uiState.update {
+            it.copy(
+                isScrubbing = true,
+                scrubbingCount = 1,
+                operationLabel = "Wiping",
+                errorMessage = null,
+            )
+        }
+
+        viewModelScope.launch {
+            var lastError: String? = null
+            val wipedResult = runCatching {
+                engine.scrubPhoto(
+                    sourceUri = active.sourceUri,
+                    options = currentOptions,
+                    existingId = active.id,
+                    selectedKeys = keysToWipe,
+                )
+            }.onFailure { throwable ->
+                lastError = throwable.message ?: "Failed to wipe selected metadata."
+            }.getOrNull()
+
+            _uiState.update { current ->
+                val updatedList = if (wipedResult != null) {
+                    current.results.map { item ->
+                        if (item.id == active.id) wipedResult else item
+                    }
+                } else {
+                    current.results
+                }
+                current.copy(
+                    results = updatedList,
+                    isScrubbing = false,
+                    scrubbingCount = 0,
+                    errorMessage = lastError,
+                )
+            }
+        }
+    }
+
     fun wipeActivePhoto() {
         val state = _uiState.value
         val active = state.activeResult ?: return
-        if (active.isWiped) return
 
         val currentOptions = state.options
         _uiState.update {
@@ -122,6 +232,7 @@ class ScrubberViewModel(application: Application) : AndroidViewModel(application
                     sourceUri = active.sourceUri,
                     options = currentOptions,
                     existingId = active.id,
+                    selectedKeys = null,
                 )
             }.onFailure { throwable ->
                 lastError = throwable.message ?: "Failed to wipe photo metadata."

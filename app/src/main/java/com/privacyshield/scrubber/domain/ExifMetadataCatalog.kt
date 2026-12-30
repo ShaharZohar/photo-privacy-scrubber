@@ -109,16 +109,49 @@ object ExifMetadataCatalog {
         ExifInterface.TAG_OFFSET_TIME_DIGITIZED,
     )
 
-    fun tagsToStrip(options: ScrubOptions): List<String> {
+    fun tagsToStrip(
+        options: ScrubOptions,
+        selectedKeys: Set<String>? = null,
+    ): List<String> {
         val tags = LinkedHashSet<String>()
-        tags.addAll(allGpsTags)
-        tags.addAll(extraTimestampTags)
+        if (selectedKeys == null) {
+            tags.addAll(allGpsTags)
+            tags.addAll(extraTimestampTags)
+            trackedTags.forEach { spec ->
+                if (!spec.isCameraSetting || options.stripCameraSettings) {
+                    tags.add(spec.tag)
+                }
+            }
+            if (!options.preserveOrientation) {
+                tags.add(ExifInterface.TAG_ORIENTATION)
+            }
+            return tags.toList()
+        }
+
+        if (SYNTHETIC_GPS_COORDS_KEY in selectedKeys) {
+            tags.add(ExifInterface.TAG_GPS_LATITUDE)
+            tags.add(ExifInterface.TAG_GPS_LATITUDE_REF)
+            tags.add(ExifInterface.TAG_GPS_LONGITUDE)
+            tags.add(ExifInterface.TAG_GPS_LONGITUDE_REF)
+        }
+        if (SYNTHETIC_GPS_ALTITUDE_KEY in selectedKeys) {
+            tags.add(ExifInterface.TAG_GPS_ALTITUDE)
+            tags.add(ExifInterface.TAG_GPS_ALTITUDE_REF)
+        }
+        val anyTimestampSelected = selectedKeys.any {
+            it == ExifInterface.TAG_DATETIME_ORIGINAL ||
+                it == ExifInterface.TAG_DATETIME_DIGITIZED ||
+                it == ExifInterface.TAG_DATETIME
+        }
+        if (anyTimestampSelected) {
+            tags.addAll(extraTimestampTags)
+        }
         trackedTags.forEach { spec ->
-            if (!spec.isCameraSetting || options.stripCameraSettings) {
+            if (spec.tag in selectedKeys) {
                 tags.add(spec.tag)
             }
         }
-        if (!options.preserveOrientation) {
+        if (ORIENTATION_KEY in selectedKeys) {
             tags.add(ExifInterface.TAG_ORIENTATION)
         }
         return tags.toList()
@@ -198,6 +231,7 @@ object ExifMetadataCatalog {
         before: MetadataSnapshot,
         after: MetadataSnapshot,
         options: ScrubOptions,
+        selectedKeys: Set<String>? = null,
     ): List<MetadataFieldDiff> {
         val diffs = mutableListOf<MetadataFieldDiff>()
 
@@ -206,6 +240,12 @@ object ExifMetadataCatalog {
             val afterCoords = after.gpsLatLon?.let { (aLat, aLon) ->
                 MetadataFormatters.formatCoordinates(aLat, aLon)
             }
+            val wasTargeted = selectedKeys == null || SYNTHETIC_GPS_COORDS_KEY in selectedKeys
+            val status = when {
+                afterCoords == null -> DiffFieldStatus.WIPED
+                !wasTargeted -> DiffFieldStatus.PRESERVED
+                else -> DiffFieldStatus.RETAINED
+            }
             diffs += MetadataFieldDiff(
                 tagKey = SYNTHETIC_GPS_COORDS_KEY,
                 label = "GPS Coordinates",
@@ -213,7 +253,7 @@ object ExifMetadataCatalog {
                 riskLevel = PrivacyRiskLevel.HIGH,
                 beforeValue = MetadataFormatters.formatCoordinates(lat, lon),
                 afterValue = afterCoords,
-                status = if (afterCoords == null) DiffFieldStatus.WIPED else DiffFieldStatus.RETAINED,
+                status = status,
             )
         }
 
@@ -223,6 +263,12 @@ object ExifMetadataCatalog {
             val afterAlt = after.gpsAltitudeMeters?.let {
                 String.format(java.util.Locale.US, "%.1f m", it)
             }
+            val wasTargeted = selectedKeys == null || SYNTHETIC_GPS_ALTITUDE_KEY in selectedKeys
+            val status = when {
+                afterAlt == null -> DiffFieldStatus.WIPED
+                !wasTargeted -> DiffFieldStatus.PRESERVED
+                else -> DiffFieldStatus.RETAINED
+            }
             diffs += MetadataFieldDiff(
                 tagKey = SYNTHETIC_GPS_ALTITUDE_KEY,
                 label = "GPS Altitude",
@@ -230,7 +276,7 @@ object ExifMetadataCatalog {
                 riskLevel = PrivacyRiskLevel.HIGH,
                 beforeValue = beforeAlt,
                 afterValue = afterAlt,
-                status = if (afterAlt == null) DiffFieldStatus.WIPED else DiffFieldStatus.RETAINED,
+                status = status,
             )
         }
 
@@ -241,9 +287,15 @@ object ExifMetadataCatalog {
             val rawAfter = after.rawTags[spec.tag]?.takeIf { it.isNotBlank() }
             val formattedAfter = rawAfter?.let { formatTagValue(spec, it) }
 
+            val wasTargeted = if (selectedKeys != null) {
+                spec.tag in selectedKeys
+            } else {
+                !spec.isCameraSetting || options.stripCameraSettings
+            }
+
             val status = when {
                 formattedAfter == null -> DiffFieldStatus.WIPED
-                spec.isCameraSetting && !options.stripCameraSettings -> DiffFieldStatus.PRESERVED
+                !wasTargeted -> DiffFieldStatus.PRESERVED
                 else -> DiffFieldStatus.RETAINED
             }
 
@@ -263,7 +315,11 @@ object ExifMetadataCatalog {
             before.orientation != ExifInterface.ORIENTATION_NORMAL
         ) {
             val label = orientationLabel(before.orientation)
-            val preserved = options.preserveOrientation
+            val preserved = if (selectedKeys != null) {
+                ORIENTATION_KEY !in selectedKeys
+            } else {
+                options.preserveOrientation
+            }
             diffs += MetadataFieldDiff(
                 tagKey = ORIENTATION_KEY,
                 label = "Photo Orientation",
@@ -281,12 +337,22 @@ object ExifMetadataCatalog {
     fun countRemainingSensitiveTags(
         after: MetadataSnapshot,
         options: ScrubOptions,
+        selectedKeys: Set<String>? = null,
     ): Int {
         var remaining = 0
-        if (after.gpsLatLon != null) remaining++
-        if (after.gpsAltitudeMeters != null) remaining++
+        if (after.gpsLatLon != null && (selectedKeys == null || SYNTHETIC_GPS_COORDS_KEY in selectedKeys)) {
+            remaining++
+        }
+        if (after.gpsAltitudeMeters != null && (selectedKeys == null || SYNTHETIC_GPS_ALTITUDE_KEY in selectedKeys)) {
+            remaining++
+        }
         for (spec in trackedTags) {
-            if (spec.isCameraSetting && !options.stripCameraSettings) continue
+            val targeted = if (selectedKeys != null) {
+                spec.tag in selectedKeys
+            } else {
+                !spec.isCameraSetting || options.stripCameraSettings
+            }
+            if (!targeted) continue
             if (!after.rawTags[spec.tag].isNullOrBlank()) {
                 remaining++
             }

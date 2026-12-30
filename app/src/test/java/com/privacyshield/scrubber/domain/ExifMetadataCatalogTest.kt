@@ -124,4 +124,37 @@ class ExifMetadataCatalogTest {
         val orientationDiff = diffs.first { it.tagKey == ExifMetadataCatalog.ORIENTATION_KEY }
         assertEquals(DiffFieldStatus.PRESERVED, orientationDiff.status)
     }
+
+    @Test
+    fun selectiveWipe_stripsOnlyChosenKeysAndMarksOthersPreserved() {
+        val before = MetadataSnapshot(
+            gpsLatLon = 32.0853 to 34.7818,
+            rawTags = mapOf(
+                ExifInterface.TAG_MAKE to "Samsung",
+                ExifInterface.TAG_MODEL to "SM-S921B",
+            ),
+        )
+        val selectedKeys = setOf(ExifMetadataCatalog.SYNTHETIC_GPS_COORDS_KEY)
+        val options = ScrubOptions()
+
+        val tags = ExifMetadataCatalog.tagsToStrip(options, selectedKeys)
+        assertTrue(ExifInterface.TAG_GPS_LATITUDE in tags)
+        assertTrue(ExifInterface.TAG_MAKE !in tags)
+        assertTrue(ExifInterface.TAG_MODEL !in tags)
+
+        val after = MetadataSnapshot(
+            gpsLatLon = null,
+            rawTags = mapOf(
+                ExifInterface.TAG_MAKE to "Samsung",
+                ExifInterface.TAG_MODEL to "SM-S921B",
+            ),
+        )
+        val diffs = ExifMetadataCatalog.computeDiffs(before, after, options, selectedKeys)
+        val gpsDiff = diffs.first { it.tagKey == ExifMetadataCatalog.SYNTHETIC_GPS_COORDS_KEY }
+        val makeDiff = diffs.first { it.tagKey == ExifInterface.TAG_MAKE }
+
+        assertEquals(DiffFieldStatus.WIPED, gpsDiff.status)
+        assertEquals(DiffFieldStatus.PRESERVED, makeDiff.status)
+        assertEquals(0, ExifMetadataCatalog.countRemainingSensitiveTags(after, options, selectedKeys))
+    }
 }

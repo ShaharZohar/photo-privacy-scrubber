@@ -2,11 +2,13 @@ package com.privacyshield.scrubber.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,11 +28,13 @@ import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +61,10 @@ import com.privacyshield.scrubber.ui.theme.ShieldEmerald
 @Composable
 fun VisualDiffSection(
     result: ScrubbedPhotoResult,
+    onToggleField: (String) -> Unit = {},
+    onToggleCategory: (MetadataCategory) -> Unit = {},
+    onSelectAllFields: () -> Unit = {},
+    onClearFieldSelection: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -115,8 +123,15 @@ fun VisualDiffSection(
 
         // 3. Before & After Metadata Readout grouped by category
         if (result.diffs.isEmpty()) {
-            AlreadyCleanCard()
+            AlreadyCleanCard(isWiped = result.isWiped)
         } else {
+            // Selection header bar (before wiping) or Summary header (after wiping)
+            MetadataSelectionHeader(
+                result = result,
+                onSelectAll = onSelectAllFields,
+                onClearAll = onClearFieldSelection,
+            )
+
             val grouped = result.diffs.groupBy { it.category }
             MetadataCategory.entries.forEach { category ->
                 val categoryDiffs = grouped[category].orEmpty()
@@ -124,6 +139,10 @@ fun VisualDiffSection(
                     DiffCategoryCard(
                         category = category,
                         diffs = categoryDiffs,
+                        isSelectable = !result.isWiped,
+                        selectedKeys = result.selectedKeysToWipe,
+                        onToggleCategory = { onToggleCategory(category) },
+                        onToggleField = onToggleField,
                     )
                 }
             }
@@ -172,14 +191,15 @@ private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
                 Text(
                     text = when {
                         isClean -> if (result.wipedCount > 0) {
-                            "${result.wipedCount} Hidden Tag${if (result.wipedCount == 1) "" else "s"} Wiped"
+                            val keptSuffix = if (result.keptCount > 0) " · ${result.keptCount} Kept" else ""
+                            "${result.wipedCount} Tag${if (result.wipedCount == 1) "" else "s"} Wiped$keptSuffix"
                         } else {
                             "Verified Clean — No Leaks Found"
                         }
-                        isPending -> if (result.pendingWipeCount > 0) {
-                            "${result.pendingWipeCount} Hidden Tag${if (result.pendingWipeCount == 1) "" else "s"} Detected — Not Wiped Yet"
+                        isPending -> if (result.diffs.isNotEmpty()) {
+                            "${result.diffs.size} Metadata Tag${if (result.diffs.size == 1) "" else "s"} Found — ${result.selectedWipeCount} Selected"
                         } else {
-                            "Inspecting — No Sensitive Tags Found"
+                            "Inspecting — No EXIF Metadata Found"
                         }
                         else -> "${result.verifiedRemainingSensitiveTags} Tag(s) Could Not Be Removed"
                     },
@@ -190,8 +210,8 @@ private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = when {
-                        isClean -> "Verified by re-reading the clean output file. Safe to post or share."
-                        isPending -> "Original metadata has NOT been cleared. Choose \"Wipe Data\" below to strip tags."
+                        isClean -> "Verified by re-reading the output file. See wiped vs kept tags below."
+                        isPending -> "Review current metadata below, choose which fields to wipe, or tap Wipe All."
                         else -> "Inspect the retained metadata entries below before sharing."
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -203,7 +223,50 @@ private fun VerificationSummaryBanner(result: ScrubbedPhotoResult) {
 }
 
 @Composable
-private fun AlreadyCleanCard() {
+private fun MetadataSelectionHeader(
+    result: ScrubbedPhotoResult,
+    onSelectAll: () -> Unit,
+    onClearAll: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = if (result.isWiped) {
+                "Wipe Results (${result.wipedCount} wiped, ${result.keptCount} kept)"
+            } else {
+                "Current Metadata (${result.selectedWipeCount}/${result.diffs.size} selected)"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+
+        if (!result.isWiped) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onSelectAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("Select All", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    onClick = onClearAll,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text("None", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlreadyCleanCard(isWiped: Boolean) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -212,13 +275,17 @@ private fun AlreadyCleanCard() {
     ) {
         Column(modifier = Modifier.padding(18.dp)) {
             Text(
-                text = "Before & After Visual Diff",
+                text = if (isWiped) "Before & After Visual Diff" else "Current Photo Metadata",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "0 GPS coordinates, 0 timestamps, and 0 camera/device tags were present in this image. A verified clean copy is ready for the Share sheet.",
+                text = if (isWiped) {
+                    "0 GPS coordinates, 0 timestamps, and 0 camera/device tags were present in this image. A verified clean copy is ready for the Share sheet."
+                } else {
+                    "No GPS coordinates, timestamps, or camera/device EXIF tags were found in this image. You can still tap Wipe All to generate a clean re-encoded copy."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -230,7 +297,13 @@ private fun AlreadyCleanCard() {
 private fun DiffCategoryCard(
     category: MetadataCategory,
     diffs: List<MetadataFieldDiff>,
+    isSelectable: Boolean,
+    selectedKeys: Set<String>,
+    onToggleCategory: () -> Unit,
+    onToggleField: (String) -> Unit,
 ) {
+    val allCategorySelected = diffs.all { it.tagKey in selectedKeys }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -240,20 +313,35 @@ private fun DiffCategoryCard(
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
             ) {
-                Icon(
-                    imageVector = categoryIcon(category),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = category.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = categoryIcon(category),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = category.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (isSelectable) {
+                    Checkbox(
+                        checked = allCategorySelected,
+                        onCheckedChange = { onToggleCategory() },
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
             }
 
             diffs.forEachIndexed { index, diff ->
@@ -263,14 +351,24 @@ private fun DiffCategoryCard(
                         modifier = Modifier.padding(vertical = 8.dp),
                     )
                 }
-                DiffRow(diff = diff)
+                DiffRow(
+                    diff = diff,
+                    isSelectable = isSelectable,
+                    isSelectedForWipe = diff.tagKey in selectedKeys,
+                    onToggle = { onToggleField(diff.tagKey) },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DiffRow(diff: MetadataFieldDiff) {
+private fun DiffRow(
+    diff: MetadataFieldDiff,
+    isSelectable: Boolean,
+    isSelectedForWipe: Boolean,
+    onToggle: () -> Unit,
+) {
     val riskColor = when (diff.riskLevel) {
         PrivacyRiskLevel.HIGH -> RiskHighCoral
         PrivacyRiskLevel.MEDIUM -> RiskMediumAmber
@@ -279,7 +377,18 @@ private fun DiffRow(diff: MetadataFieldDiff) {
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isSelectable) {
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggle)
+                        .padding(vertical = 2.dp)
+                } else {
+                    Modifier
+                },
+            ),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -287,14 +396,26 @@ private fun DiffRow(diff: MetadataFieldDiff) {
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(riskColor),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (isSelectable) {
+                    Checkbox(
+                        checked = isSelectedForWipe,
+                        onCheckedChange = { onToggle() },
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(riskColor),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Text(
                     text = diff.label,
                     style = MaterialTheme.typography.labelLarge,
@@ -313,7 +434,7 @@ private fun DiffRow(diff: MetadataFieldDiff) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            // BEFORE value
+            // BEFORE / CURRENT value
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = if (diff.status == DiffFieldStatus.WIPED) {
@@ -351,28 +472,44 @@ private fun DiffRow(diff: MetadataFieldDiff) {
                 modifier = Modifier.size(16.dp),
             )
 
-            // AFTER status badge
-            val (afterLabel, afterBg, afterFg) = when (diff.status) {
-                DiffFieldStatus.DETECTED -> Triple(
-                    "INTACT",
-                    RiskMediumAmber.copy(alpha = 0.16f),
-                    RiskMediumAmber,
-                )
-                DiffFieldStatus.WIPED -> Triple(
-                    "WIPED",
-                    ShieldEmerald.copy(alpha = 0.16f),
-                    ShieldEmerald,
-                )
-                DiffFieldStatus.PRESERVED -> Triple(
-                    "Preserved",
-                    MaterialTheme.colorScheme.surfaceContainerHigh,
-                    MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                DiffFieldStatus.RETAINED -> Triple(
-                    diff.afterValue ?: "Retained",
-                    RiskHighCoral.copy(alpha = 0.16f),
-                    RiskHighCoral,
-                )
+            // AFTER / PLANNED status badge
+            val (afterLabel, afterBg, afterFg) = if (isSelectable) {
+                if (isSelectedForWipe) {
+                    Triple(
+                        "WILL WIPE",
+                        RiskHighCoral.copy(alpha = 0.16f),
+                        RiskHighCoral,
+                    )
+                } else {
+                    Triple(
+                        "KEEP",
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                when (diff.status) {
+                    DiffFieldStatus.DETECTED -> Triple(
+                        "INTACT",
+                        RiskMediumAmber.copy(alpha = 0.16f),
+                        RiskMediumAmber,
+                    )
+                    DiffFieldStatus.WIPED -> Triple(
+                        "WIPED",
+                        ShieldEmerald.copy(alpha = 0.16f),
+                        ShieldEmerald,
+                    )
+                    DiffFieldStatus.PRESERVED -> Triple(
+                        "KEPT",
+                        MaterialTheme.colorScheme.surfaceContainerHigh,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    DiffFieldStatus.RETAINED -> Triple(
+                        diff.afterValue ?: "Retained",
+                        RiskHighCoral.copy(alpha = 0.16f),
+                        RiskHighCoral,
+                    )
+                }
             }
 
             Surface(

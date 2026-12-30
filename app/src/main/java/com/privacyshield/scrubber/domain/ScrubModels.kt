@@ -57,6 +57,7 @@ data class ScrubbedPhotoResult(
     val diffs: List<MetadataFieldDiff>,
     val verifiedRemainingSensitiveTags: Int,
     val isWiped: Boolean = false,
+    val selectedKeysToWipe: Set<String> = emptySet(),
 ) {
     val previewUri: Uri
         get() = cleanFileUri ?: sourceUri
@@ -64,8 +65,17 @@ data class ScrubbedPhotoResult(
     val wipedCount: Int
         get() = diffs.count { it.status == DiffFieldStatus.WIPED }
 
+    val keptCount: Int
+        get() = diffs.count { it.status == DiffFieldStatus.PRESERVED }
+
     val pendingWipeCount: Int
         get() = diffs.count { it.status == DiffFieldStatus.DETECTED }
+
+    val selectedWipeCount: Int
+        get() = diffs.count { it.tagKey in selectedKeysToWipe }
+
+    val allTagKeys: Set<String>
+        get() = diffs.map { it.tagKey }.toSet()
 
     val sensitiveTagCount: Int
         get() = if (isWiped) wipedCount else pendingWipeCount
